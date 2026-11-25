@@ -57,6 +57,56 @@ dash.calc('best_reel', {
     date: (v) => { const p = parseDay(String(v)); return p ? d3.utcFormat('%b %-d, %Y')(p) : String(v); }
   };
 
+  // Big numbers count up and bars grow in, once, the first time each one scrolls into view.
+  // People who have reduced motion turned on see the finished numbers and bars straight away,
+  // and a redraw after that first time (a resized window, say) draws the finished state.
+  const MOTION = !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) && 'IntersectionObserver' in window;
+  const played = new WeakSet();
+  const waiting = new Map();
+  let viewWatch = null;
+  let sweepQueued = false;
+  const settle = (el, how) => {
+    const job = waiting.get(el);
+    if (!job) return;
+    waiting.delete(el);
+    if (viewWatch) viewWatch.unobserve(el);
+    played.add(el);
+    job[how]();
+  };
+  // Anything already scrolled past (a quick jump down the page, say) is shown finished, never stuck at zero.
+  const sweep = () => {
+    sweepQueued = false;
+    waiting.forEach((job, el) => { if (el.getBoundingClientRect().bottom < 0) settle(el, 'finish'); });
+  };
+  window.addEventListener('scroll', () => { if (waiting.size && !sweepQueued) { sweepQueued = true; requestAnimationFrame(sweep); } }, { passive: true });
+  window.addEventListener('beforeprint', () => Array.from(waiting.keys()).forEach((el) => settle(el, 'finish')));
+  function whenSeen(el, play, finish) {
+    if (!MOTION || played.has(el)) return false;
+    waiting.set(el, { play, finish });
+    if (!viewWatch) {
+      viewWatch = new IntersectionObserver((entries) => entries.forEach((en) => {
+        if (en.isIntersecting && en.intersectionRatio >= 0.4) settle(en.target, 'play');
+      }), { threshold: [0, 0.4] });
+    }
+    viewWatch.observe(el);
+    return true;
+  }
+  function countUp(el, target, fmt, finalText) {
+    const dec = (String(target).split('.')[1] || '').length;
+    const show = (v) => (fmt === 'pct' ? d3.format(',.' + dec + 'f')(v) + '%' : d3.format(',.' + dec + 'f')(v));
+    el.setAttribute('aria-label', finalText);
+    el.textContent = show(0);
+    whenSeen(el, () => {
+      const start = performance.now(), dur = 1100;
+      const tick = (now) => {
+        const t = Math.min(1, (now - start) / dur);
+        if (t < 1) { el.textContent = show(target * d3.easeCubicOut(t)); requestAnimationFrame(tick); }
+        else { el.textContent = finalText; el.removeAttribute('aria-label'); }
+      };
+      requestAnimationFrame(tick);
+    }, () => { el.textContent = finalText; el.removeAttribute('aria-label'); });
+  }
+
   function readVal(el) {
     const src = el.getAttribute('data-source');
     const field = el.getAttribute('data-field');
@@ -95,8 +145,12 @@ dash.calc('best_reel', {
     el.classList.remove('ec-na');
     const fmt = el.getAttribute('data-fmt') || 'int';
     const n = +r.v;
-    if (fmt === 'date') el.textContent = FMT.date(r.v);
-    else el.textContent = isNaN(n) ? String(r.v) : FMT[fmt](n);
+    if (fmt === 'date') { el.textContent = FMT.date(r.v); return; }
+    if (isNaN(n)) { el.textContent = String(r.v); return; }
+    const finalText = FMT[fmt](n);
+    const big = el.matches('.ec-num, .ec-stats dd') && (fmt === 'int' || fmt === 'pct');
+    if (big && MOTION && !played.has(el)) countUp(el, n, fmt, finalText);
+    else el.textContent = finalText;
   });
 
   function makeTip(el) {
@@ -146,16 +200,30 @@ dash.calc('best_reel', {
     const vw = probe.node().getComputedTextLength();
     probe.remove();
     const x = d3.scaleLinear().domain([0, maxV]).range([0, Math.max(20, W - left - vw - 10)]);
-    svg.selectAll('rect.ec-bar').data(rows).join('rect')
+    const bars = svg.selectAll('rect.ec-bar').data(rows).join('rect')
       .attr('class', 'ec-bar')
       .attr('x', left).attr('y', (d, i) => i * (rowH + gap))
       .attr('height', rowH).attr('width', (d) => Math.max(2, x(d.value)))
       .style('fill', (d) => (d.hi ? VERM : SLATE));
-    svg.selectAll('text.ec-val').data(rows).join('text')
+    const vals = svg.selectAll('text.ec-val').data(rows).join('text')
       .attr('class', 'ec-val')
       .attr('x', (d) => left + Math.max(2, x(d.value)) + 6)
       .attr('y', (d, i) => i * (rowH + gap) + rowH / 2).attr('dy', '0.35em')
       .text((d) => opts.fmt(d.value));
+    if (MOTION && !played.has(el)) {
+      bars.attr('width', 2);
+      vals.attr('x', left + 8).style('opacity', 0);
+      whenSeen(el, () => {
+        const ease = d3.easeCubicOut;
+        bars.transition().delay((d, i) => i * 90).duration(800).ease(ease)
+          .attr('width', (d) => Math.max(2, x(d.value)));
+        vals.transition().delay((d, i) => i * 90).duration(800).ease(ease)
+          .attr('x', (d) => left + Math.max(2, x(d.value)) + 6).style('opacity', 1);
+      }, () => {
+        bars.attr('width', (d) => Math.max(2, x(d.value)));
+        vals.attr('x', (d) => left + Math.max(2, x(d.value)) + 6).style('opacity', 1);
+      });
+    }
     const tip = makeTip(el);
     svg.selectAll('rect.ec-hit').data(rows).join('rect')
       .attr('class', 'ec-hit')
@@ -232,7 +300,7 @@ dash.calc('best_reel', {
       .attr('y1', (t) => y(t)).attr('y2', (t) => y(t));
     const x = d3.scaleBand().domain(rows.map((r) => r.reel)).range([left, W - m.r]).paddingInner(0.2);
     const bestViews = maxV;
-    svg.selectAll('rect.ec-bar').data(rows).join('rect')
+    const bars = svg.selectAll('rect.ec-bar').data(rows).join('rect')
       .attr('class', 'ec-bar')
       .attr('x', (r) => x(r.reel)).attr('width', x.bandwidth())
       .attr('y', (r) => y(r.views)).attr('height', (r) => Math.max(1, y(0) - y(r.views)))
@@ -256,6 +324,19 @@ dash.calc('best_reel', {
       const lw2 = lab.node().getComputedTextLength();
       svg.append('line').attr('class', 'ec-median')
         .attr('x1', W - m.r - lw2 - 34).attr('x2', W - m.r - lw2 - 8).attr('y1', 10).attr('y2', 10);
+    }
+    if (MOTION && !played.has(el)) {
+      const medianBits = svg.selectAll('.ec-median, .ec-legend');
+      bars.attr('y', y(0)).attr('height', 0);
+      medianBits.style('opacity', 0);
+      whenSeen(el, () => {
+        bars.transition().delay((r, i) => i * 22).duration(650).ease(d3.easeCubicOut)
+          .attr('y', (r) => y(r.views)).attr('height', (r) => Math.max(1, y(0) - y(r.views)));
+        medianBits.transition().delay(rows.length * 22 + 350).duration(500).style('opacity', 1);
+      }, () => {
+        bars.attr('y', (r) => y(r.views)).attr('height', (r) => Math.max(1, y(0) - y(r.views)));
+        medianBits.style('opacity', 1);
+      });
     }
     const tip = makeTip(el);
     const dayFmt = d3.utcFormat('%b %-d');
@@ -299,7 +380,12 @@ dash.calc('best_reel', {
     }
     d.data.forEach((r) => {
       const tr = tb.insertRow();
-      tr.insertCell().textContent = r.title;
+      const c0 = tr.insertCell();
+      if (r.url) {
+        const link = document.createElement('a');
+        link.href = r.url; link.target = '_blank'; link.rel = 'noopener'; link.textContent = r.title;
+        c0.append(link);
+      } else c0.textContent = r.title;
       const c1 = tr.insertCell(); c1.className = 'ec-nowrap'; c1.textContent = FMT.date(r.published);
       const c2 = tr.insertCell(); c2.className = 'ec-numcell'; c2.textContent = d3.format(',')(+r.views);
       const c3 = tr.insertCell(); c3.className = 'ec-numcell'; c3.textContent = r.open_rate_pct + '%';
