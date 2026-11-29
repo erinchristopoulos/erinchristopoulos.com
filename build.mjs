@@ -216,7 +216,9 @@ const tile = (r) => (r.video
 const workHtml = ig.work.length ? `  <div class="rail work">\n${ig.work.map(tile).join('\n')}\n  </div>` : '';
 const gridHtml = ig.grid.map((g) => `    <a href="${esc(g.url)}"><img src="${esc(g.image)}" alt="${esc(g.alt || 'Instagram post')}" loading="lazy"></a>`).join('\n');
 const shopHtml = shop.map((c) => `    <a class="coll" href="${esc(c.url)}">
-      <div class="grid">${c.images.map((src) => `<img src="${esc(src)}" alt="" loading="lazy">`).join('')}</div>
+      ${c.images.length
+    ? `<div class="grid">${c.images.map((src) => `<img src="${esc(src)}" alt="" loading="lazy">`).join('')}</div>`
+    : `<div class="type" aria-hidden="true">${esc(c.cover || c.name).split(' ').map((w) => `<span>${esc(w)}</span>`).join('')}</div>`}
       <div class="rule"></div>
       <div class="nm">${esc(c.name)}</div>
       <div class="lab">${esc(c.count)}</div>
