@@ -3,8 +3,9 @@
 //
 // Pulls, on every build:
 //   - the newest essays (and their covers) from the A Little Less RSS feed
-//   - the newest Reels and posts from Instagram, when IG_ACCESS_TOKEN is set
-// Everything else (ShopMy collections, photos) comes from ./data and ./static.
+//   - the featured posts and newest photos from Instagram, when IG_ACCESS_TOKEN is set
+//   - the newest ShopMy posts from the Outfits and Posts sections
+// Everything else comes from ./data and ./static.
 //
 // Local test without network:  FEED_FILE=test/feed.xml COVERS_DIR=test/covers node build.mjs
 
@@ -179,22 +180,56 @@ async function getInstagram() {
 }
 
 // ---------- ShopMy ----------
-async function getCollections() {
-  const out = [];
-  for (const [ci, c] of collections.entries()) {
-    const images = [];
-    for (const [ii, url] of c.images.entries()) {
-      const local = process.env.SHOP_DIR && path.join(root, process.env.SHOP_DIR, `shop-${ci + 1}-${ii + 1}.jpg`);
-      if (local && existsSync(local)) {
-        await cp(local, path.join(dist, `img/shop-${ci + 1}-${ii + 1}.jpg`));
-        images.push(`img/shop-${ci + 1}-${ii + 1}.jpg`);
-      } else {
-        images.push(await saveImage(url, `shop-${ci + 1}-${ii + 1}`));
-      }
-    }
-    out.push({ ...c, images });
+// ShopMy has no official API, but its own shop page reads a public JSON feed that needs no sign-in:
+//   apiv3.shopmy.us/api/Shop/Collections?Curator_id=…&Section_id=…
+// Every build pulls the posts in cfg.shopmySections (Outfits and Posts), newest first, and saves
+// each cover photo through ShopMy's image resizer. If ShopMy can't be reached, the cards saved in
+// data/collections.json are shown instead. A post ID in cfg.shopmyHide is never shown.
+const SHOPMY_API = process.env.SHOPMY_API || 'https://apiv3.shopmy.us/api';
+const shopmyPhoto = (src, width = 640) => {
+  const key = String(src).split('/').pop();
+  const spec = { bucket: 'production-shopmyshelf-uploads', key, edits: { resize: { width, fit: 'cover', withoutEnlargement: true } } };
+  return 'https://img.shopmy.us/' + Buffer.from(JSON.stringify(spec)).toString('base64');
+};
+const picks = (n) => `${n} pick${n === 1 ? '' : 's'}`;
+
+async function savePhoto(url, i) {
+  const local = process.env.SHOP_DIR && path.join(root, process.env.SHOP_DIR, `shop-${i + 1}-1.jpg`);
+  if (local && existsSync(local)) {
+    await cp(local, path.join(dist, `img/shop-${i + 1}.jpg`));
+    return `img/shop-${i + 1}.jpg`;
   }
-  return out;
+  return saveImage(url, `shop-${i + 1}`);
+}
+
+async function getShopmyPosts() {
+  const hide = new Set((cfg.shopmyHide || []).map(String));
+  const all = [];
+  for (const section of cfg.shopmySections || []) {
+    const url = `${SHOPMY_API}/Shop/Collections?Curator_id=${cfg.shopmyCurator}&Section_id=${section}&limit=40`;
+    const body = await (await fetchWithRetry(url)).json();
+    if (!body.success || !Array.isArray(body.collections)) throw new Error(`unexpected reply for section ${section}`);
+    all.push(...body.collections);
+  }
+  const posts = all
+    .filter((c) => !c.private && !c.isArchived && c.image && c.total_num_pins > 0 && !hide.has(String(c.id)))
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, cfg.shopPosts || 8);
+  if (!posts.length) throw new Error('no posts found');
+  console.log(`  read ${all.length} ShopMy posts; showing ${posts.length}`);
+  return Promise.all(posts.map(async (c, i) => {
+    const name = String(c.name || '').replace(/^post on\s+/i, '').trim() || 'My picks';
+    return { name, url: `https://shopmy.us/shop/collections/${c.id}`, count: picks(c.total_num_pins), photo: await savePhoto(shopmyPhoto(c.image), i) };
+  }));
+}
+
+async function getShop() {
+  try {
+    return await getShopmyPosts();
+  } catch (e) {
+    console.warn(`  ShopMy failed (${e.message}): using the saved cards`);
+    return Promise.all(collections.map(async (c, i) => ({ ...c, photo: c.photo && await savePhoto(c.photo, i) })));
+  }
 }
 
 // ---------- render ----------
@@ -207,7 +242,7 @@ const essays = await getEssays();
 console.log('instagram…');
 const ig = await getInstagram();
 console.log('shop…');
-const shop = await getCollections();
+const shop = await getShop();
 
 const essaysHtml = essays.map((e) => `    <a class="essay" href="${esc(e.link)}"><img src="${esc(e.image || '')}" alt="${esc(e.title)}" loading="lazy" width="960" height="691"></a>`).join('\n');
 const tile = (r) => (r.video
@@ -215,9 +250,9 @@ const tile = (r) => (r.video
   : `    <a class="reel" href="${esc(r.url)}"><img src="${esc(r.image)}" alt="${esc(r.alt)}" loading="lazy"></a>`);
 const workHtml = ig.work.length ? `  <div class="rail work">\n${ig.work.map(tile).join('\n')}\n  </div>` : '';
 const gridHtml = ig.grid.map((g) => `    <a href="${esc(g.url)}"><img src="${esc(g.image)}" alt="${esc(g.alt || 'Instagram post')}" loading="lazy"></a>`).join('\n');
-const shopHtml = shop.map((c) => `    <a class="coll" href="${esc(c.url)}">
-      ${c.images.length
-    ? `<div class="grid">${c.images.map((src) => `<img src="${esc(src)}" alt="" loading="lazy">`).join('')}</div>`
+const shopHtml = shop.map((c) => `    <a class="coll${c.photo ? ' post' : ''}" href="${esc(c.url)}">
+      ${c.photo
+    ? `<img class="photo" src="${esc(c.photo)}" alt="${esc(c.name)}" loading="lazy">`
     : `<div class="type" aria-hidden="true">${esc(c.cover || c.name).split(' ').map((w) => `<span>${esc(w)}</span>`).join('')}</div>`}
       <div class="rule"></div>
       <div class="nm">${esc(c.name)}</div>
@@ -243,4 +278,4 @@ const html = tpl
 await writeFile(path.join(dist, 'index.html'), html);
 await writeFile(path.join(dist, 'CNAME'), cfg.domain + '\n');
 await writeFile(path.join(dist, '.nojekyll'), '');
-console.log(`done: ${essays.length} essays, ${ig.work.length} featured, ${ig.grid.length} posts, ${shop.length} collections`);
+console.log(`done: ${essays.length} essays, ${ig.work.length} featured, ${ig.grid.length} posts, ${shop.length} shop cards`);

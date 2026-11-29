@@ -12,7 +12,7 @@ The site rebuilds every morning and whenever this repository changes.
 
 ## What to edit by hand
 
-- `data/collections.json` holds the four ShopMy collections on the page.
+- The shop row shows the newest ShopMy posts from the Outfits and Posts sections, read on every build from ShopMy's public shop feed. `data/collections.json` holds saved cards that show only if ShopMy can't be reached. To hide a post, add its ID to `shopmyHide` in `data/config.json`.
 - `data/config.json` holds the links, the email address and how many essays, Reels and posts to show.
 - `static/img/portrait.jpg` is the top photo.
 
