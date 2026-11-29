@@ -4,8 +4,7 @@
 // Pulls, on every build:
 //   - the newest essays (and their covers) from the A Little Less RSS feed
 //   - the featured posts and newest photos from Instagram, when IG_ACCESS_TOKEN is set
-//   - the newest ShopMy posts from the Outfits and Posts sections
-// Everything else comes from ./data and ./static.
+// Everything else (ShopMy posts, photos) comes from ./data and ./static.
 //
 // Local test without network:  FEED_FILE=test/feed.xml COVERS_DIR=test/covers node build.mjs
 
@@ -180,56 +179,18 @@ async function getInstagram() {
 }
 
 // ---------- ShopMy ----------
-// ShopMy has no official API, but its own shop page reads a public JSON feed that needs no sign-in:
-//   apiv3.shopmy.us/api/Shop/Collections?Curator_id=…&Section_id=…
-// Every build pulls the posts in cfg.shopmySections (Outfits and Posts), newest first, and saves
-// each cover photo through ShopMy's image resizer. If ShopMy can't be reached, the cards saved in
-// data/collections.json are shown instead. A post ID in cfg.shopmyHide is never shown.
-const SHOPMY_API = process.env.SHOPMY_API || 'https://apiv3.shopmy.us/api';
-const shopmyPhoto = (src, width = 640) => {
-  const key = String(src).split('/').pop();
-  const spec = { bucket: 'production-shopmyshelf-uploads', key, edits: { resize: { width, fit: 'cover', withoutEnlargement: true } } };
-  return 'https://img.shopmy.us/' + Buffer.from(JSON.stringify(spec)).toString('base64');
-};
-const picks = (n) => `${n} pick${n === 1 ? '' : 's'}`;
-
-async function savePhoto(url, i) {
-  const local = process.env.SHOP_DIR && path.join(root, process.env.SHOP_DIR, `shop-${i + 1}-1.jpg`);
-  if (local && existsSync(local)) {
-    await cp(local, path.join(dist, `img/shop-${i + 1}.jpg`));
-    return `img/shop-${i + 1}.jpg`;
-  }
-  return saveImage(url, `shop-${i + 1}`);
-}
-
-async function getShopmyPosts() {
-  const hide = new Set((cfg.shopmyHide || []).map(String));
-  const all = [];
-  for (const section of cfg.shopmySections || []) {
-    const url = `${SHOPMY_API}/Shop/Collections?Curator_id=${cfg.shopmyCurator}&Section_id=${section}&limit=40`;
-    const body = await (await fetchWithRetry(url)).json();
-    if (!body.success || !Array.isArray(body.collections)) throw new Error(`unexpected reply for section ${section}`);
-    all.push(...body.collections);
-  }
-  const posts = all
-    .filter((c) => !c.private && !c.isArchived && c.image && c.total_num_pins > 0 && !hide.has(String(c.id)))
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-    .slice(0, cfg.shopPosts || 8);
-  if (!posts.length) throw new Error('no posts found');
-  console.log(`  read ${all.length} ShopMy posts; showing ${posts.length}`);
-  return Promise.all(posts.map(async (c, i) => {
-    const name = String(c.name || '').replace(/^post on\s+/i, '').trim() || 'My picks';
-    return { name, url: `https://shopmy.us/shop/collections/${c.id}`, count: picks(c.total_num_pins), photo: await savePhoto(shopmyPhoto(c.image), i) };
-  }));
-}
-
+// ShopMy has no public API, and its shop feed turns away requests from outside servers (401),
+// so the shop row comes from data/collections.json: one card per ShopMy post, with its cover photo
+// on ShopMy's public image server. The build saves each photo into dist/img.
 async function getShop() {
-  try {
-    return await getShopmyPosts();
-  } catch (e) {
-    console.warn(`  ShopMy failed (${e.message}): using the saved cards`);
-    return Promise.all(collections.map(async (c, i) => ({ ...c, photo: c.photo && await savePhoto(c.photo, i) })));
-  }
+  return Promise.all(collections.map(async (c, i) => {
+    const local = process.env.SHOP_DIR && path.join(root, process.env.SHOP_DIR, `shop-${i + 1}-1.jpg`);
+    if (local && existsSync(local)) {
+      await cp(local, path.join(dist, `img/shop-${i + 1}.jpg`));
+      return { ...c, photo: `img/shop-${i + 1}.jpg` };
+    }
+    return { ...c, photo: c.photo && await saveImage(c.photo, `shop-${i + 1}`) };
+  }));
 }
 
 // ---------- render ----------
