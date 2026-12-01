@@ -12,7 +12,7 @@ The site rebuilds every morning and whenever this repository changes.
 
 ## What to edit by hand
 
-- `data/collections.json` holds the ShopMy posts in the shop row, one card each, newest first. ShopMy's shop feed turns away outside servers, so this file is updated by hand from the shop page.
+- `data/collections.json` holds the ShopMy posts in the shop row, one card each, newest first. ShopMy's shop feed turns away outside servers, so a scheduled task reads the posts in Erin's own browser and rewrites this file with `node scripts/shop-cards.mjs < posts.json`.
 - `data/config.json` holds the links, the email address and how many essays, Reels and posts to show.
 - `static/img/portrait.jpg` is the top photo.
 
